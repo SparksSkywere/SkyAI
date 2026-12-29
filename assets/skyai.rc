@@ -1,0 +1,36 @@
+// SkyAI Windows resources: application icon + version info.
+// Compiled by MSVC rc.exe via CMake (enable_language(RC)).
+
+#include <winver.h>
+
+#define IDI_APP_ICON 101
+
+IDI_APP_ICON ICON "skyai.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    0,6,0,0
+ PRODUCTVERSION 0,6,0,0
+ FILEFLAGSMASK  0x3fL
+ FILEFLAGS      0x0L
+ FILEOS         0x40004L
+ FILETYPE       0x1L
+ FILESUBTYPE    0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName",      "Skywere"
+            VALUE "FileDescription",  "SkyAI — Local Offline Bot Studio"
+            VALUE "FileVersion",      "0.6.0.0"
+            VALUE "InternalName",     "SkyAI"
+            VALUE "OriginalFilename", "SkyAI.exe"
+            VALUE "ProductName",      "SkyAI"
+            VALUE "ProductVersion",   "0.6.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

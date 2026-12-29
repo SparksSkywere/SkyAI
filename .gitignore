@@ -1,0 +1,90 @@
+# ---------------------------------------------------------------------------
+# SkyAI .gitignore
+# Keeps models, secrets, build output and personal runtime data out of Git.
+# Ignored files stay on disk; Git just never tracks or uploads them.
+# ---------------------------------------------------------------------------
+
+# --- AI models & weights ---------------------------------------------------
+*.gguf
+*.ggml
+*.bin
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.onnx
+models/base/*
+models/loras/*
+models/embeddings/*
+models/MANIFEST.json
+!models/**/.gitkeep
+
+# --- Secrets, keys & credentials -------------------------------------------
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.p12
+*.crt
+*.cer
+*.p8
+*.jks
+*.keystore
+*secret*
+*token*
+*credential*
+id_rsa*
+id_ed25519*
+.secrets/
+security_policy.json
+!security_policy.example.json
+
+# --- Local runtime / personal data -----------------------------------------
+bots/
+projects/
+logs/
+skills/*
+!skills/.gitkeep
+state.json
+imgui.ini
+training/datasets/*
+training/output/*
+training/.venv/
+training/venv/
+!training/**/.gitkeep
+!flows/.gitkeep
+!bin/.gitkeep
+
+# --- Build artifacts & binaries --------------------------------------------
+build/
+out/
+dist/
+bin/*.exe
+bin/*.dll
+bin/*.pdb
+bin/SkyAI
+bin/skyai
+*.obj
+*.lib
+*.exp
+*.ilk
+*.res
+*.pdb
+*.zip
+*.7z
+*.tar.gz
+*.log
+*.tmp
+.vs/
+.vscode/
+*.user
+*.suo
+CMakeUserPresets.json
+__pycache__/
+*.pyc
+
+# --- OS clutter --------------------------------------------------------------
+Thumbs.db
+desktop.ini
+.DS_Store
