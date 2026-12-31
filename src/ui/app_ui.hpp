@@ -6,6 +6,10 @@
 #include "storage/bot_store.hpp"
 #include "telemetry/telemetry.hpp"
 #include "tools/tool_engine.hpp"
+#include "flows/flow.hpp"
+#include "flows/flow_runner.hpp"
+#include "models/model_download.hpp"
+#include "training/training_manager.hpp"
 #include "workspace/project_store.hpp"
 
 #include <atomic>
@@ -25,6 +29,7 @@ struct LocalModelEntry {
     bool           is_lora    = false;
     GgufInspection inspection;
 };
+
 
 class AppUI {
 public:
@@ -73,9 +78,11 @@ private:
     void render_chat_pane();
     void render_studio_tab();
     void render_models_subtab();
+    void render_download_panel();
     void render_skills_subtab();
     void render_projects_subtab();
     void render_flows_subtab();
+    void poll_flow_run();
     void render_training_subtab();
     void render_bot_editor_modal();
     void render_rename_chat_modal();
@@ -176,14 +183,75 @@ private:
     // Studio -> Models state
     std::vector<LocalModelEntry> base_models_;
     std::vector<LocalModelEntry> lora_adapters_;
+    std::vector<LocalModelEntry> embedding_models_;
+
+    // Studio -> Models -> Download URL
+    ModelDownloader downloader_;
+    bool            show_download_panel_ = false;
+    char            download_url_buf_[2048] = {};
+    int             download_kind_idx_ = 0; // 0 base, 1 loras, 2 embeddings
     int                          vram_preset_idx_ = 0; // 0 = 8GB Safe, 1 = 8GB Tight, 2 = F16 KV
     int                          memory_mode_idx_ = 0; // 0 = Auto Spillover, 1 = System RAM Only, 2 = Manual GPU Layers
     LoadOptions                  load_opts_;
     float                        lora_scale_ = 1.0f;
+    std::vector<std::string>     device_names_;
+    int                          device_idx_ = 0;
+
+    // Local MCP server toggle (persisted in state.json, off by default)
+    bool mcp_enabled_ = false;
+    bool show_mcp_config_ = false;
+
+    struct RecommendedModel {
+        std::string name, params, quant, license, good_for, kind, url, filename;
+        uint64_t size_bytes = 0;
+        uint32_t context = 0;
+    };
+    std::vector<RecommendedModel> recommended_;
+    bool recommended_loaded_ = false;
+    void load_recommended();
 
     // Read-only Template Inspector modal
     bool        show_template_modal_ = false;
     std::string modal_model_name_;
+    // Flows
+    FlowRunner flow_runner_;
+    Flow       flow_;
+    std::string flow_file_;
+    std::vector<std::string> flow_files_;
+    std::string flow_selected_id_;
+    std::string flow_link_from_node_;
+    std::string flow_link_from_pin_;
+    char        flow_input_[4096] = {};
+    char        flow_name_buf_[128] = {};
+    std::string flow_status_;
+    float       flow_pan_x_ = 0.0f;
+    float       flow_pan_y_ = 0.0f;
+    FlowRunState flow_view_;
+    bool        flow_loaded_once_ = false;
+    int         chat_flow_idx_ = 0; // 0 = off
+    bool        chat_flow_pending_ = false;
+    std::string chat_flow_reply_prefix_;
+
+    // Training
+    TrainingManager trainer_;
+    std::vector<std::string> ds_files_;
+    std::string ds_file_;
+    std::vector<DatasetExample> ds_examples_;
+    int         ds_selected_ = -1;
+    std::string ds_status_;
+    char        ds_new_name_[64] = {};
+    int         train_preset_ = 0;
+    TrainConfig train_cfg_;
+    char        train_weights_[512] = {};
+    char        train_url_[512] = {};
+    int         train_ds_idx_ = 0;
+    std::string train_status_;
+    bool        train_confirm_unload_ = false;
+    void refresh_flow_files();
+    void refresh_datasets();
+    bool load_dataset(const std::string& name);
+    bool save_dataset();
+
     std::string modal_template_text_;
 };
 

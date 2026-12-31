@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "id": "router_example",
+  "name": "Router Example",
+  "description": "Qwen3-0.6B routes to a general or code specialist.",
+  "limits": {
+    "max_node_executions": 16
+  },
+  "nodes": [
+    {
+      "id": "n_input",
+      "type": "input",
+      "title": "Input",
+      "position": [
+        30,
+        160
+      ],
+      "params": {}
+    },
+    {
+      "id": "n_router",
+      "type": "router",
+      "title": "Router",
+      "position": [
+        250,
+        150
+      ],
+      "params": {
+        "model": "models/base/Qwen3-0.6B-Q8_0.gguf",
+        "lora_scale": 1,
+        "temperature": 0,
+        "max_output_tokens": 24,
+        "routes": [
+          "general",
+          "code"
+        ],
+        "fallback_route": "general",
+        "grammar": "router_v1",
+        "route_descriptions": {
+          "general": "everyday questions, facts, chat, advice and writing",
+          "code": "programming, source code, scripts, debugging and developer tools"
+        },
+        "route_examples": [
+          {
+            "text": "Write a haiku about the sea.",
+            "route": "general"
+          },
+          {
+            "text": "Explain this SQL query: SELECT * FROM users;",
+            "route": "code"
+          }
+        ]
+      }
+    },
+    {
+      "id": "n_code",
+      "type": "specialist",
+      "title": "Code",
+      "position": [
+        500,
+        40
+      ],
+      "params": {
+        "model": "models/base/Qwen3-1.7B-Q8_0.gguf",
+        "lora_scale": 1,
+        "temperature": 0.2,
+        "max_output_tokens": 400,
+        "system_prompt": "You are a coding assistant. Answer with correct, concise code.",
+        "strip_thinking": true
+      }
+    },
+    {
+      "id": "n_general",
+      "type": "specialist",
+      "title": "General",
+      "position": [
+        500,
+        260
+      ],
+      "params": {
+        "model": "models/base/Qwen3-1.7B-Q8_0.gguf",
+        "lora_scale": 1,
+        "temperature": 0.7,
+        "max_output_tokens": 400,
+        "system_prompt": "You are a helpful local assistant. Answer concisely.",
+        "strip_thinking": true
+      }
+    },
+    {
+      "id": "n_output",
+      "type": "output",
+      "title": "Output",
+      "position": [
+        760,
+        160
+      ],
+      "params": {}
+    }
+  ],
+  "links": [
+    {
+      "id": "l1",
+      "from": {
+        "node": "n_input",
+        "pin": "out"
+      },
+      "to": {
+        "node": "n_router",
+        "pin": "in"
+      }
+    },
+    {
+      "id": "l2",
+      "from": {
+        "node": "n_router",
+        "pin": "route:code"
+      },
+      "to": {
+        "node": "n_code",
+        "pin": "in"
+      }
+    },
+    {
+      "id": "l3",
+      "from": {
+        "node": "n_router",
+        "pin": "route:general"
+      },
+      "to": {
+        "node": "n_general",
+        "pin": "in"
+      }
+    },
+    {
+      "id": "l4",
+      "from": {
+        "node": "n_code",
+        "pin": "out"
+      },
+      "to": {
+        "node": "n_output",
+        "pin": "in"
+      }
+    },
+    {
+      "id": "l5",
+      "from": {
+        "node": "n_general",
+        "pin": "out"
+      },
+      "to": {
+        "node": "n_output",
+        "pin": "in"
+      }
+    }
+  ]
+}

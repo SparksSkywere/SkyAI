@@ -1,6 +1,6 @@
 # SkyAI Architecture
 
-Status: design, Phase 1. Nothing here is implemented yet.
+Status: original design notes. Most of this is implemented in v0.8.0; the flow editor is a custom Dear ImGui canvas rather than imgui-node-editor.
 
 ## 1. Goals that drive the design
 
@@ -134,8 +134,8 @@ Optional RAG node injects retrieved local snippets before the specialist.
 ## 7. Storage and configuration
 
 - All SkyAI data lives under the install root (`S:\_AI\SkyAI`), resolved relative to the executable or an explicit root setting. No writes to user profile folders unless the user chooses.
-- `settings.json` at the root (created on first run in Phase 2): UI preferences, default flow, budget preset, offline policy.
-- `models/registry.json` (Phase 4): known models, hashes, template choice, licence, source.
+- `settings.json` at the root (app settings are saved in `state.json`): UI preferences, default flow, budget preset, offline policy.
+- `models/registry.json` (design sketch, not implemented): known models, hashes, template choice, licence, source.
 - Flows: `flows/*.json`, schema in [FLOW_SPEC.md](FLOW_SPEC.md).
 
 ## 8. Why native beats web / Electron

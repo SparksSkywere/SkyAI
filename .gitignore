@@ -17,6 +17,9 @@ models/base/*
 models/loras/*
 models/embeddings/*
 models/MANIFEST.json
+*.part
+*.skyai.part
+*.gguf.part
 !models/**/.gitkeep
 
 # --- Secrets, keys & credentials -------------------------------------------
@@ -51,6 +54,10 @@ imgui.ini
 training/datasets/*
 training/output/*
 training/.venv/
+training/python/
+training/cache/
+training/weights/
+training/configs/last_run.json
 training/venv/
 !training/**/.gitkeep
 !flows/.gitkeep

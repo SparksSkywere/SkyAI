@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(SkyAI VERSION 0.6.0 LANGUAGES CXX C)
+project(SkyAI VERSION 0.8.0 LANGUAGES CXX C)
 
 # Keep global C++ standard unset so dependencies (e.g. llama.cpp) use their own C++17 standard
 # without C++20 char8_t string-literal breakage; SkyAI itself is compiled as C++20 below.
@@ -11,6 +11,10 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 # Option: CUDA acceleration (auto-detects nvcc; targets RTX 2060 SUPER Turing SM 7.5)
 set(SKYAI_CUDA "AUTO" CACHE STRING "CUDA backend mode: AUTO, ON, or OFF")
 set_property(CACHE SKYAI_CUDA PROPERTY STRINGS AUTO ON OFF)
+
+option(SKYAI_VULKAN "Build the Vulkan GPU backend (NVIDIA/AMD/Intel GPUs)" ON)
+option(SKYAI_OPENVINO "EXPERIMENTAL: build the OpenVINO backend (Intel CPU/GPU/NPU). Needs OpenVINO runtime." OFF)
+option(SKYAI_HEXAGON "EXPERIMENTAL: build the Qualcomm Hexagon NPU backend. Needs the Hexagon SDK." OFF)
 
 set(SKYAI_USE_CUDA OFF)
 if(SKYAI_CUDA STREQUAL "ON")
@@ -54,6 +58,14 @@ if(SKYAI_USE_CUDA)
 else()
     set(GGML_CUDA OFF CACHE BOOL "" FORCE)
 endif()
+
+if(SKYAI_VULKAN)
+    set(GGML_VULKAN ON CACHE BOOL "" FORCE)
+else()
+    set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
+endif()
+set(GGML_OPENVINO ${SKYAI_OPENVINO} CACHE BOOL "" FORCE)
+set(GGML_HEXAGON ${SKYAI_HEXAGON} CACHE BOOL "" FORCE)
 
 FetchContent_Declare(
     llama_cpp
@@ -102,6 +114,25 @@ FetchContent_Declare(
 
 FetchContent_MakeAvailable(llama_cpp SDL3 imgui nlohmann_json)
 
+# MSVC rejects array-reference lambda parameters when the argument comes from the
+# conditional-operator shader macros in ggml-vulkan.cpp. Apply a tiny local fix
+# to the fetched source (idempotent).
+if(MSVC AND SKYAI_VULKAN)
+    find_package(Git QUIET)
+    if(GIT_FOUND)
+        execute_process(COMMAND ${GIT_EXECUTABLE} apply --reverse --check ${CMAKE_CURRENT_SOURCE_DIR}/cmake/llama-vulkan-msvc.patch
+                        WORKING_DIRECTORY ${llama_cpp_SOURCE_DIR} RESULT_VARIABLE _skyai_patch_applied
+                        OUTPUT_QUIET ERROR_QUIET)
+        if(NOT _skyai_patch_applied EQUAL 0)
+            execute_process(COMMAND ${GIT_EXECUTABLE} apply ${CMAKE_CURRENT_SOURCE_DIR}/cmake/llama-vulkan-msvc.patch
+                            WORKING_DIRECTORY ${llama_cpp_SOURCE_DIR} RESULT_VARIABLE _skyai_patch_rc)
+            if(NOT _skyai_patch_rc EQUAL 0)
+                message(WARNING "SkyAI: could not apply cmake/llama-vulkan-msvc.patch")
+            endif()
+        endif()
+    endif()
+endif()
+
 # Build Dear ImGui static library
 set(IMGUI_SOURCES
     ${imgui_SOURCE_DIR}/imgui.cpp
@@ -147,7 +178,14 @@ add_executable(SkyAI
     src/storage/bot_store.cpp
     src/workspace/project_store.cpp
     src/tools/tool_engine.cpp
+    src/models/model_download.cpp
+    src/mcp/mcp_server.cpp
     src/ui/app_ui.cpp
+    src/ui/flow_ui.cpp
+    src/ui/training_ui.cpp
+    src/flows/flow.cpp
+    src/flows/flow_runner.cpp
+    src/training/training_manager.cpp
 )
 
 if(WIN32)
@@ -166,9 +204,11 @@ target_link_libraries(SkyAI PRIVATE
 )
 
 target_compile_definitions(SkyAI PRIVATE
-    SKYAI_VERSION="0.6.0-workspace"
+    SKYAI_VERSION="0.8.0"
     SKYAI_OFFLINE_ONLY=1
     $<$<BOOL:${SKYAI_USE_CUDA}>:SKYAI_HAS_CUDA=1>
+    $<$<BOOL:${SKYAI_VULKAN}>:SKYAI_HAS_VULKAN=1>
+    $<$<NOT:$<BOOL:${SKYAI_VULKAN}>>:SKYAI_HAS_VULKAN=0>
     $<$<NOT:$<BOOL:${SKYAI_USE_CUDA}>>:SKYAI_HAS_CUDA=0>
     $<$<PLATFORM_ID:Windows>:NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS>
 )

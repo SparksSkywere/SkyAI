@@ -1,11 +1,15 @@
 #include "engine/context_manager.hpp"
 #include "engine/llama_engine.hpp"
 #include "workspace/project_store.hpp"
+#include "mcp/mcp_server.hpp"
+#include "models/model_download.hpp"
 #include "security/gguf_inspector.hpp"
 #include "storage/bot_store.hpp"
 #include "telemetry/telemetry.hpp"
 #include "tools/tool_engine.hpp"
 #include "ui/app_ui.hpp"
+#include "flows/flow.hpp"
+#include "flows/flow_runner.hpp"
 #include "ui/app_icon_data.hpp"
 
 #include "imgui.h"
@@ -13,6 +17,7 @@
 #include <SDL3/SDL.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <cstdio>
 #include <thread>
 #include <cstring>
@@ -124,6 +129,12 @@ int run_self_test() {
         return 1;
     }
     std::cout << "[Context]  " << context_report << std::endl;
+    std::string download_report;
+    if (!skyai::ModelDownloader::run_self_test(download_report)) {
+        std::cerr << "[Download] FAILED: " << download_report << std::endl;
+        return 1;
+    }
+    std::cout << "[Download] " << download_report << std::endl;
     std::cout << "=== Self-Test PASSED ===" << std::endl;
     return 0;
 }
@@ -458,8 +469,67 @@ void CleanupDeviceD3D() {
 
 } // namespace
 
+
+int run_test_flow_cli(const std::string& root, const std::string& flow_path, const std::string& input, int stop_after_ms = 0) {
+    skyai::Flow f;
+    std::string err;
+    std::filesystem::path p(flow_path);
+    if (!p.is_absolute()) p = std::filesystem::path(root) / flow_path;
+    if (!skyai::load_flow(p.string(), f, err)) {
+        std::cerr << "Load failed: " << err << "\n";
+        return 2;
+    }
+    skyai::Telemetry telemetry;
+    skyai::LlamaEngine engine(telemetry);
+    skyai::BotStore store(root);
+    skyai::FlowRunner runner(engine, store, root);
+    if (!runner.start(f, input, err)) {
+        std::cerr << "Start failed: " << err << "\n";
+        return 2;
+    }
+    auto t0 = std::chrono::steady_clock::now();
+    bool stop_sent = false;
+    while (runner.running()) {
+        if (stop_after_ms > 0 && !stop_sent &&
+            std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(stop_after_ms)) {
+            runner.stop();
+            stop_sent = true;
+            std::cout << "stop requested after " << stop_after_ms << " ms\n";
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    if (stop_sent) {
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        std::cout << "run ended " << ms << " ms after start\n";
+    }
+    skyai::FlowRunState st;
+    runner.consume_finished(st);
+    st = runner.state();
+    std::cout << "flow: " << f.name << "\n";
+    for (const auto& n : f.nodes) {
+        auto it = st.nodes.find(n.id);
+        std::string status = it == st.nodes.end() ? "idle" : it->second.status;
+        std::string out = it == st.nodes.end() ? "" : it->second.output;
+        std::cout << "[" << status << "] " << n.title << " (" << n.type << "): " << out << "\n";
+    }
+    std::cout << "route: " << st.route << "\n";
+    std::cout << "ok: " << (st.ok ? "yes" : "no") << "\n";
+    std::cout << "message: " << st.message << "\n";
+    std::cout << "result:\n" << st.result << "\n";
+    return st.ok ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--mcp") == 0) {
+            return skyai::run_mcp_stdio(detect_workspace_root(argc > 0 ? argv[0] : "."));
+        }
+        if (std::strcmp(argv[i], "--test-flow") == 0 && i + 2 < argc) {
+            return run_test_flow_cli(detect_workspace_root(argv[0]), argv[i + 1], argv[i + 2]);
+        }
+        if (std::strcmp(argv[i], "--test-flow-stop") == 0 && i + 3 < argc) {
+            return run_test_flow_cli(detect_workspace_root(argv[0]), argv[i + 1], argv[i + 2], std::atoi(argv[i + 3]));
+        }
         if (std::strcmp(argv[i], "--self-test") == 0) {
             return run_self_test();
         }

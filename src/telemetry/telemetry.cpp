@@ -47,11 +47,7 @@ void* load_sym(void* lib, const char* name) {
 } // namespace
 
 Telemetry::Telemetry() {
-#if SKYAI_HAS_CUDA
-    snap_.backend_name = "CUDA (SM 7.5)";
-#else
     snap_.backend_name = "CPU";
-#endif
     init_nvml();
     poll();
 }

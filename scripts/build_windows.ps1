@@ -9,6 +9,9 @@
 param(
     [switch]$Cuda,
     [switch]$CpuOnly,
+    [switch]$NoVulkan,
+    [switch]$OpenVINO,
+    [switch]$Hexagon,
     [switch]$Clean,
     [int]$Jobs = 0
 )
@@ -78,6 +81,19 @@ if ($nvcc) {
     Write-Host "CUDA Toolkit: not installed -> building CPU backend (install CUDA Toolkit and re-run with -Cuda for RTX 2060 SUPER GPU acceleration)" -ForegroundColor Yellow
 }
 
+# Vulkan SDK (installed under S:\_AI\VulkanSDK on SP-MAIN)
+if (-not $NoVulkan) {
+    if (-not $env:VULKAN_SDK -and (Test-Path "S:\_AI\VulkanSDK\Include\vulkan\vulkan.h")) {
+        $env:VULKAN_SDK = "S:\_AI\VulkanSDK"
+    }
+    if ($env:VULKAN_SDK) {
+        Write-Host "Vulkan SDK: $env:VULKAN_SDK" -ForegroundColor Green
+        $env:PATH = "$env:VULKAN_SDK\Bin;$env:PATH"
+    } else {
+        Write-Host "Vulkan SDK: not found (set VULKAN_SDK or install to S:\_AI\VulkanSDK)" -ForegroundColor Yellow
+    }
+}
+
 if ($Clean -and (Test-Path $BuildDir)) {
     Write-Host "Cleaning $BuildDir ..."
     Remove-Item -Recurse -Force $BuildDir
@@ -92,7 +108,10 @@ $cmakeArgs = @(
     "-S", $RootDir,
     "-B", $BuildDir,
     "-DCMAKE_BUILD_TYPE=Release",
-    "-DSKYAI_CUDA=$cudaMode"
+    "-DSKYAI_CUDA=$cudaMode",
+    "-DSKYAI_VULKAN=$(if ($NoVulkan) { 'OFF' } else { 'ON' })",
+    "-DSKYAI_OPENVINO=$(if ($OpenVINO) { 'ON' } else { 'OFF' })",
+    "-DSKYAI_HEXAGON=$(if ($Hexagon) { 'ON' } else { 'OFF' })"
 )
 if ($ninjaPath) {
     Write-Host "Generator: Ninja ($ninjaPath)"

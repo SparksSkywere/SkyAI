@@ -651,6 +651,7 @@ AppState BotStore::load_state() const {
         json j = json::parse(raw);
         st.last_bot_id  = j.value("last_bot_id", std::string{});
         st.last_chat_id = j.value("last_chat_id", std::string{});
+        st.mcp_enabled  = j.value("mcp_enabled", false);
     } catch (...) {}
     return st;
 }
@@ -659,6 +660,7 @@ bool BotStore::save_state(const AppState& state, std::string* err) {
     json j;
     j["last_bot_id"]  = state.last_bot_id;
     j["last_chat_id"] = state.last_chat_id;
+    j["mcp_enabled"]  = state.mcp_enabled;
     fs::path p = fs::path(workspace_root_) / "state.json";
     return write_text_file_atomic(p, j.dump(2) + "\n", err);
 }

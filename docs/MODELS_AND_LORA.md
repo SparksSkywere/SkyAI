@@ -1,6 +1,36 @@
 # SkyAI Models and LoRAs
 
-Status: design, Phase 1. **No models have been downloaded.** Downloads happen in Phase 4, only through the opt-in Model Hub or by importing local files, and only into `S:\_AI\SkyAI\models\`. Never `D:\`.
+Status: v0.8.0. Models are added with **Studio > Models > Download URL**, from the recommended starter list, or by copying GGUF files into the model folders by hand. All models live under `S:\_AI\SkyAI\models\`. Never use `D:\`.
+
+## Installed on SP-MAIN
+
+| File | Folder | Use |
+| --- | --- | --- |
+| `Qwen3-0.6B-Q8_0.gguf` | `models/base/` | Router, quick replies |
+| `Qwen3-1.7B-Q8_0.gguf` | `models/base/` | General assistant |
+| `Qwen3-4B-Q4_K_M.gguf` | `models/base/` | Stronger general chat |
+| `Qwen3-Embedding-0.6B-Q8_0.gguf` | `models/embeddings/` | Embeddings (listed, but cannot be loaded yet) |
+
+Models are not part of the Git repository.
+
+## Download from URL
+
+Open **Studio > Models** and click **Download URL**. Paste a link, choose **Base**, **LoRA** or **Embeddings**, then click **Download**.
+
+- Accepted: Hugging Face page links (`https://huggingface.co/<org>/<repo>/blob/<rev>/<file>.gguf`, converted to `/resolve/`), direct `/resolve/` links, `hf.co` links, and other direct HTTPS `.gguf` links.
+- The download runs in the background with a progress bar and **Cancel**. Your click is the consent for that one download, so Web Armed is not needed. Bots cannot start downloads.
+- The filename is taken from the URL (or the host's `Content-Disposition`) and sanitised. If that file already exists, the download is refused rather than overwritten.
+- The file is written to `<name>.gguf.skyai.part` and must pass the GGUF inspector. When the host publishes a SHA-256 it is checked too. Only then is the file moved into `models/base`, `models/loras` or `models/embeddings` and the model list refreshed.
+- Gated or private models (HTTP 401/403) must be downloaded manually and copied into the right folder.
+- Requires Python 3 on PATH (same as the web helper). Security details are in [PRIVACY_AND_SECURITY.md](PRIVACY_AND_SECURITY.md).
+
+## Recommended starter models
+
+`models/recommended.json` ships a list of 10 starter models from official or well-known Hugging Face repos (Apache-2.0 or MIT): Qwen3 0.6B, 1.7B, 4B and 8B, Qwen2.5 Coder 1.5B, SmolLM3 3B, Phi-4 mini, Granite 4.0 H 1B, Granite 4.0 Micro, and Qwen3 Embedding 0.6B. Sizes were checked against the Hugging Face API on 2026-12-30. No benchmark scores are included.
+
+The Download URL panel shows each model's size, parameters, quant, context length, licence, suggested use and an estimated fit for your VRAM and RAM. Installed models are marked. One click downloads through the same checked downloader.
+
+The sections below are the original model selection notes.
 
 ## 1. Selection criteria
 
@@ -97,12 +127,12 @@ Each adapter has a sidecar metadata file with the same stem:
 - Adapters are stored in **GGUF LoRA format** so `libllama` can load them directly.
 - Default rank 16, alpha 32 (see [TRAINING.md](TRAINING.md)). Higher ranks cost more VRAM and disk but are still small.
 - Scale (`lora_scale`) is per node, default 1.0.
-- Multiple adapters at once (e.g. role + style) is possible in llama.cpp but not a Phase 3 requirement.
+- Multiple adapters at once (e.g. role + style) is possible in llama.cpp but is not implemented.
 - Adapters go through the same SHA-256 and metadata checks as base models.
 
 ## 6. Model registry
 
-`models/registry.json` (created in Phase 4) records every known model and adapter:
+`models/registry.json` is not implemented; SkyAI lists models by scanning `models/base`, `models/loras` and `models/embeddings`, and checks each file with the GGUF inspector when it is loaded or downloaded. The original design sketch:
 
 ```json
 {

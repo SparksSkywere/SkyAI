@@ -1,0 +1,22 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 4dff192e0..da6a501a3 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -4060,7 +4060,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+     static constexpr uint32_t mul_mat_vec_num_bindings = 5;
+     static constexpr uint32_t mul_mat_vec_id_num_bindings = 6;
+ 
+-    auto const &create_mat_vec_pipelines = [&](vk_mat_vec_pipelines & pipelines, const vk_mat_vec_shader (&shaders)[2],
++    auto const &create_mat_vec_pipelines = [&](vk_mat_vec_pipelines & pipelines, const vk_mat_vec_shader * shaders,
+             uint32_t parameter_count, uint32_t push_constant_size, std::array<uint32_t, 3> wg_denoms,
+             const std::vector<uint32_t> & specialization_constants, bool disable_robustness, bool require_full_subgroups, uint32_t required_subgroup_size,
+             bool bf16_input = false) {
+@@ -4073,7 +4073,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
+         }
+     };
+ 
+-    auto const &create_mat_vec_f32_bf16_pipelines = [&](vk_mat_vec_input_pipelines & pipelines, const vk_mat_vec_shader (&shaders)[2],
++    auto const &create_mat_vec_f32_bf16_pipelines = [&](vk_mat_vec_input_pipelines & pipelines, const vk_mat_vec_shader * shaders,
+             uint32_t parameter_count, uint32_t push_constant_size, std::array<uint32_t, 3> wg_denoms,
+             std::vector<uint32_t> specialization_constants, bool disable_robustness, bool require_full_subgroups, uint32_t required_subgroup_size) {
+         create_mat_vec_pipelines(pipelines[0], shaders, parameter_count, push_constant_size, wg_denoms, specialization_constants,

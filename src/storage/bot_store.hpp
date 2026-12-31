@@ -78,6 +78,7 @@ struct SavedChat {
 struct AppState {
     std::string last_bot_id;
     std::string last_chat_id;
+    bool        mcp_enabled = false; // local MCP server (stdio), off by default
 };
 
 class BotStore {

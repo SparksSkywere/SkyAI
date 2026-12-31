@@ -1,6 +1,6 @@
 # SkyAI Training Area
 
-Status: design, Phase 1. Nothing is installed yet. The training environment is set up in Phase 5.
+Status: v0.8.0. Training is implemented in **Studio > Training**. The training environment is created only when you click **Set up env** (see section 9).
 
 ## 1. Purpose
 
@@ -18,11 +18,14 @@ Folder layout:
 
 ```
 training/
-├── .venv/          Isolated Python environment (created by setup script in Phase 5)
+├── .venv/          Isolated Python environment (created by Set up env)
 ├── datasets/       Per-role JSONL datasets
-├── configs/        QLoRA configs (JSON/TOML) per role
+├── configs/        Run settings (last_run.json)
 ├── output/         Run folders: checkpoints, logs, exported adapters
-└── sidecar/        Training runner scripts (added in Phase 5)
+├── weights/        Hugging Face training weights (safetensors)
+├── cache/          pip, Hugging Face, torch and temp caches
+├── python/         Python 3.12 embeddable package, only if no suitable Python is installed
+└── sidecar/        setup_env.py and train_role.py
 ```
 
 ## 3. Dataset editor
@@ -125,20 +128,44 @@ Errors:
    ```
    python convert_lora_to_gguf.py training/output/<run_id>/adapter --base training/base_hf/<model> --outfile training/output/<run_id>/adapter.gguf --outtype f16
    ```
-   Exact arguments are confirmed against the pinned llama.cpp commit in Phase 5.
 3. Validate the exported adapter: loads in `libllama`, matches the target base.
 4. Copy/move into `models/loras/` using the naming convention, write the sidecar metadata and SHA-256, and register it in `models/registry.json`.
 5. The new adapter appears in the Model Manager and can be selected on specialist nodes.
 
 ## 8. Evaluation
 
+Not implemented in v0.8.0. The original plan:
+
 - Hold-out validation loss per run.
 - Fixed per-role prompt set ("role eval") run before and after, side by side in Studio, using the same seeds and sampling.
 - Compare against the base model with only the role system prompt, to see whether the LoRA actually adds something.
 
-## 9. Training environment setup (planned)
+## 9. Training environment setup
 
-- `scripts/setup_training_env.ps1` / `scripts/setup_training_env.sh` create `training/.venv` with a supported Python (3.11 or 3.12), install CUDA-enabled PyTorch for Windows/Linux, plus `transformers`, `peft`, `bitsandbytes`, `accelerate`, `datasets`.
-- bitsandbytes supports Windows natively in current releases; confirm the version works on Turing during Phase 5.
-- Versions pinned in a requirements file.
-- Setup may need network access once to install packages; that is a manual, explicit step you run yourself, separate from SkyAI's runtime.
+Nothing is installed until you click **Set up env** in **Studio > Training**. That runs `training/sidecar/setup_env.py`, which:
+
+- Looks for an installed Python 3.11 to 3.14. Python 3.15 (the system Python on SP-MAIN) has no PyTorch wheels, so it is skipped.
+- If none is found, downloads the Python 3.12 embeddable package into `training/python` and bootstraps pip.
+- Creates `training/.venv` and installs CUDA-enabled PyTorch (cu126 index), `transformers`, `peft`, `accelerate`, `bitsandbytes` and `datasets`. Versions are not pinned.
+- Keeps pip, Hugging Face, torch and temp caches in `training/cache`, inside the SkyAI folder. Nothing is written to `D:\`.
+
+Setup needs internet access once to download Python packages. It only runs when you click the button. On SP-MAIN it used Python 3.14.11 and torch 2.14.1+cu126, and bitsandbytes 4-bit training worked on the RTX 2060 SUPER.
+
+Training itself runs offline. See section 10.
+
+## 10. Implemented in v0.8.0
+
+Studio > Training has two panes.
+
+**Dataset**: JSONL chat examples in `training/datasets`. Create, load, add, edit and delete examples and messages, with per-example validation (roles, empty messages, needs a user and an assistant message, last message must be assistant, system only first). **From chat** adds each user message and the assistant reply that follows it from the current chat. Save writes the JSONL file.
+
+**Training**:
+- Base weights: Browse for a local Hugging Face folder, pick one already in `training/weights`, or type a repo such as `Qwen/Qwen3-0.6B` and press Download. Download uses `scripts/model_download.py weights` (same HTTPS, SSRF and policy checks as the model downloader) and only saves `*.safetensors`, `config.json`, `generation_config.json` and tokenizer files. Pickle weights and `.py` files are never downloaded.
+- **Set up env** runs `training/sidecar/setup_env.py` only when clicked. It uses an installed Python 3.11 to 3.14 (Python 3.15 has no PyTorch wheels). If none is found it installs the Python 3.12 embeddable package into `training/python`. The venv is `training/.venv`. On SP-MAIN it used Python 3.14.11 and torch 2.14.1+cu126.
+- Caches (pip, Hugging Face, torch, temp) live in `training/cache`, inside the SkyAI folder.
+- Presets: **8 GB QLoRA** (4-bit NF4, rank 16, seq 512), **8 GB QLoRA long** (rank 8, seq 1024), **FP16 LoRA (small)** (no quantisation, rank 8). Rank, alpha, epochs, max steps, sequence length, learning rate and LoRA name can be edited. FP16 compute is used throughout, not bf16.
+- If models are loaded, Start asks to unload them first so VRAM is free.
+- Live loss chart, step progress and VRAM come from the sidecar's JSON lines. Stop writes a cancel file; the trainer stops at the next step. If it does not exit within 90 seconds the process is ended.
+- Training runs offline (`HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE`, `HF_DATASETS_OFFLINE`), with `WANDB_DISABLED`, `DO_NOT_TRACK` and `USE_HUB_KERNELS=NO` (transformers 5 otherwise tries to fetch hub kernels). `trust_remote_code` is off and only safetensors weights are loaded.
+- Export: the PEFT adapter is converted with llama.cpp's `convert_lora_to_gguf.py` (`--outtype f16`) from `build/_deps/llama_cpp-src`, written to `models/loras/<name>.gguf`. The adapter itself stays in `training/output/<name>/adapter`.
+- Not implemented: evaluation runs and checkpoint resume.

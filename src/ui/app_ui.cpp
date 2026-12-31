@@ -1,6 +1,8 @@
 #include "ui/app_ui.hpp"
 
 #include "imgui.h"
+#include <nlohmann/json.hpp>
+#include <fstream>
 
 #include <algorithm>
 #include <cfloat>
@@ -110,6 +112,9 @@ AppUI::AppUI(const std::string& workspace_root, Telemetry& telemetry, LlamaEngin
       engine_(engine),
       store_(workspace_root),
       project_store_(workspace_root),
+      downloader_(workspace_root),
+      flow_runner_(engine, store_, workspace_root),
+      trainer_(workspace_root),
       last_telemetry_poll_(std::chrono::steady_clock::now()) {
     store_.ensure_directories();
     project_store_.ensure_directories();
@@ -120,6 +125,7 @@ AppUI::AppUI(const std::string& workspace_root, Telemetry& telemetry, LlamaEngin
 
     // Restore last bot & conversation from state.json
     AppState st = store_.load_state();
+    mcp_enabled_ = st.mcp_enabled;
     std::string initial_bot = st.last_bot_id;
     bool found_bot = std::any_of(bots_.begin(), bots_.end(), [&](const BotProfile& b) { return b.id == initial_bot; });
     if (!found_bot && !bots_.empty()) {
@@ -233,6 +239,7 @@ void AppUI::rescan_models() {
 
     base_models_   = scan_dir(fs::path(workspace_root_) / "models" / "base", false);
     lora_adapters_ = scan_dir(fs::path(workspace_root_) / "models" / "loras", true);
+    embedding_models_ = scan_dir(fs::path(workspace_root_) / "models" / "embeddings", false);
 }
 
 void AppUI::reload_store() {
@@ -410,6 +417,7 @@ void AppUI::persist_state() {
     AppState st;
     st.last_bot_id  = active_bot_id_;
     st.last_chat_id = active_chat_has_id_ ? active_chat_.id : std::string{};
+    st.mcp_enabled  = mcp_enabled_;
     std::string err;
     if (!store_.save_state(st, &err) && !err.empty()) {
         status_banner_ = "Save error (state.json): " + err;
@@ -805,7 +813,8 @@ void AppUI::render() {
         last_telemetry_poll_ = now;
     }
 
-    process_engine_events();
+    if (!flow_runner_.running()) process_engine_events();
+    poll_flow_run();
     poll_tool_results();
     poll_learn_results();
 
@@ -874,6 +883,32 @@ void AppUI::render_top_bar() {
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("Offline (SkyAI.exe links ZERO network DLLs).\nClick to arm isolated opt-in web search/fetch for this session.");
         }
+    }
+
+    ImGui::SameLine(0.0f, 10.0f);
+    if (mcp_enabled_) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.16f, 0.42f, 0.62f, 1.0f));
+        if (ImGui::SmallButton("MCP On")) ImGui::OpenPopup("MCP");
+        ImGui::PopStyleColor();
+    } else {
+        if (ImGui::SmallButton("MCP Off")) ImGui::OpenPopup("MCP");
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Local MCP server for IDEs (stdio). Off by default.");
+    if (ImGui::BeginPopup("MCP")) {
+        if (ImGui::Checkbox("Enable local MCP", &mcp_enabled_)) {
+            persist_state();
+            status_banner_ = mcp_enabled_ ? "MCP enabled." : "MCP disabled.";
+        }
+        ImGui::TextDisabled("Clients launch SkyAI.exe --mcp over stdio.");
+        std::string exe = (fs::path(workspace_root_) / "bin" / "SkyAI.exe").string();
+        std::string cfg = "{\n  \"mcpServers\": {\n    \"skyai\": {\n      \"command\": \"" + exe + "\",\n      \"args\": [\"--mcp\"]\n    }\n  }\n}";
+        std::string cfg_show = cfg;
+        for (auto& ch : cfg_show) if (ch == '\\') ch = '/';
+        ImGui::BeginChild("McpCfg", ImVec2(460.0f, 110.0f), ImGuiChildFlags_Borders);
+        ImGui::TextUnformatted(cfg_show.c_str());
+        ImGui::EndChild();
+        if (ImGui::Button("Copy Config")) ImGui::SetClipboardText(cfg_show.c_str());
+        ImGui::EndPopup();
     }
 
     ImGui::SameLine(0.0f, 10.0f);
@@ -1726,6 +1761,26 @@ void AppUI::render_chat_pane() {
     }
     ImGui::EndChild();
 
+    // Flow selector: run a saved flow instead of the active bot.
+    {
+        if (flow_files_.empty()) refresh_flow_files();
+        ImGui::TextUnformatted("Flow");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(200.0f);
+        std::string preview = "Off";
+        if (chat_flow_idx_ > 0 && chat_flow_idx_ <= (int)flow_files_.size()) preview = flow_files_[chat_flow_idx_ - 1];
+        ImGui::BeginDisabled(flow_runner_.running());
+        if (ImGui::BeginCombo("##chatflow", preview.c_str())) {
+            refresh_flow_files();
+            if (ImGui::Selectable("Off", chat_flow_idx_ == 0)) chat_flow_idx_ = 0;
+            for (size_t i = 0; i < flow_files_.size(); ++i)
+                if (ImGui::Selectable(flow_files_[i].c_str(), chat_flow_idx_ == (int)i + 1)) chat_flow_idx_ = (int)i + 1;
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+        if (chat_flow_pending_) { ImGui::SameLine(); ImGui::TextDisabled("Running flow..."); }
+    }
+
     // --- MESSAGE COMPOSER ---
     ImGui::Spacing();
     float avail_w = ImGui::GetContentRegionAvail().x;
@@ -1738,22 +1793,25 @@ void AppUI::render_chat_pane() {
 
     if (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
         !ImGui::GetIO().KeyShift && !ImGui::GetIO().KeyCtrl) {
-        if (!engine_.is_generating() && !tool_running_.load() && engine_.is_model_loaded()) {
+        if (!engine_.is_generating() && !tool_running_.load() && !flow_runner_.running() &&
+            (engine_.is_model_loaded() || chat_flow_idx_ > 0)) {
             trigger_send = true;
         }
     }
 
     ImGui::SameLine();
     ImGui::BeginGroup();
-    ImGui::BeginDisabled(engine_.is_generating() || tool_running_.load() || !engine_.is_model_loaded() || !bot);
+    ImGui::BeginDisabled(engine_.is_generating() || tool_running_.load() || flow_runner_.running() ||
+                         ((!engine_.is_model_loaded() || !bot) && chat_flow_idx_ == 0));
     if (ImGui::Button("Send", ImVec2(btn_w, 34.0f))) {
         trigger_send = true;
     }
     ImGui::EndDisabled();
 
-    ImGui::BeginDisabled(!engine_.is_generating());
+    ImGui::BeginDisabled(!engine_.is_generating() && !chat_flow_pending_);
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.70f, 0.20f, 0.20f, 1.0f));
     if (ImGui::Button("Stop", ImVec2(btn_w, 34.0f))) {
+        if (chat_flow_pending_) flow_runner_.stop();
         engine_.request_cancel_generation();
         save_active_chat();
     }
@@ -1786,7 +1844,24 @@ void AppUI::render_chat_pane() {
             web_tainted_turn_ = false;
             save_active_chat();
             clear_pending_tools();
-            start_generation_for_active_chat();
+            if (chat_flow_idx_ > 0 && chat_flow_idx_ <= (int)flow_files_.size()) {
+                Flow f;
+                std::string err;
+                std::string user = active_chat_.messages.back().content;
+                if (!load_flow((fs::path(workspace_root_) / "flows" / flow_files_[chat_flow_idx_ - 1]).string(), f, err) ||
+                    !flow_runner_.start(f, user, err)) {
+                    SavedMessage m;
+                    m.role = "assistant";
+                    m.timestamp = BotStore::now_iso8601_utc();
+                    m.content = "[Flow] " + err;
+                    active_chat_.messages.push_back(std::move(m));
+                    save_active_chat();
+                } else {
+                    chat_flow_pending_ = true;
+                }
+            } else {
+                start_generation_for_active_chat();
+            }
         }
     }
 
@@ -2282,12 +2357,169 @@ void AppUI::render_delete_chat_modal() {
     }
 }
 
+
+
+void AppUI::load_recommended() {
+    recommended_loaded_ = true;
+    recommended_.clear();
+    std::ifstream f(fs::path(workspace_root_) / "models" / "recommended.json", std::ios::binary);
+    if (!f) return;
+    try {
+        nlohmann::json j = nlohmann::json::parse(f);
+        for (const auto& m : j.value("models", nlohmann::json::array())) {
+            RecommendedModel r;
+            r.name = m.value("name", "");
+            r.params = m.value("params", "");
+            r.quant = m.value("quant", "");
+            r.license = m.value("license", "");
+            r.good_for = m.value("good_for", "");
+            r.kind = m.value("kind", "base");
+            r.url = m.value("url", "");
+            r.filename = m.value("filename", "");
+            r.size_bytes = m.value("size_bytes", uint64_t{0});
+            r.context = m.value("context", 0u);
+            recommended_.push_back(std::move(r));
+        }
+    } catch (...) {}
+}
+
+void AppUI::render_download_panel() {
+    if (downloader_.consume_completed()) {
+        rescan_models();
+    }
+    if (!show_download_panel_) return;
+
+    ImGui::Spacing();
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 4.0f);
+    ImGui::BeginChild("DownloadUrlPanel", ImVec2(0.0f, 0.0f),
+                      ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+
+    const bool busy = downloader_.busy();
+    const float avail = ImGui::GetContentRegionAvail().x;
+    const char* kinds[] = {"Base", "LoRA", "Embeddings"};
+    const float kind_w = 120.0f;
+    const float btn_w = 90.0f;
+    const float spacing = ImGui::GetStyle().ItemSpacing.x;
+
+    ImGui::BeginDisabled(busy);
+    float url_w = avail - kind_w - btn_w - spacing * 2.0f;
+    if (url_w < 160.0f) url_w = avail; // narrow window: stack
+    ImGui::SetNextItemWidth(url_w);
+    ImGui::InputTextWithHint("##dlurl", "https://huggingface.co/.../model.gguf", download_url_buf_, sizeof(download_url_buf_));
+    if (url_w != avail) ImGui::SameLine();
+    ImGui::SetNextItemWidth(url_w == avail ? std::min(kind_w, avail) : kind_w);
+    ImGui::Combo("##dlkind", &download_kind_idx_, kinds, IM_ARRAYSIZE(kinds));
+    if (url_w != avail) ImGui::SameLine();
+    const char* kind_ids[] = {"base", "loras", "embeddings"};
+    if (!busy) {
+        if (ImGui::Button("Download", ImVec2(btn_w, 0.0f))) {
+            downloader_.start(download_url_buf_, kind_ids[std::clamp(download_kind_idx_, 0, 2)], true);
+        }
+    }
+    ImGui::EndDisabled();
+    if (busy) {
+        if (ImGui::Button("Cancel", ImVec2(btn_w, 0.0f))) downloader_.cancel();
+    }
+
+    DownloadStatus st = downloader_.status();
+    if (st.state == DownloadState::Running || st.state == DownloadState::Verifying) {
+        float frac = st.total > 0 ? static_cast<float>(static_cast<double>(st.done) / static_cast<double>(st.total)) : 0.0f;
+        char overlay[96];
+        if (st.state == DownloadState::Verifying) {
+            std::snprintf(overlay, sizeof(overlay), "Verifying...");
+        } else if (st.total > 0) {
+            std::snprintf(overlay, sizeof(overlay), "%.1f / %.1f MB", st.done / 1048576.0, st.total / 1048576.0);
+        } else {
+            std::snprintf(overlay, sizeof(overlay), "%.1f MB", st.done / 1048576.0);
+        }
+        ImGui::ProgressBar(st.state == DownloadState::Verifying ? 1.0f : frac, ImVec2(-1.0f, 0.0f), overlay);
+    } else if (st.state == DownloadState::Done) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.40f, 0.92f, 0.56f, 1.0f));
+        ImGui::TextWrapped("%s", st.message.c_str());
+        ImGui::PopStyleColor();
+    } else if (st.state == DownloadState::Failed || st.state == DownloadState::Cancelled) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.55f, 0.35f, 1.0f));
+        ImGui::TextWrapped("%s", st.message.c_str());
+        ImGui::PopStyleColor();
+    } else {
+        ImGui::TextDisabled("HTTPS only. Your click starts this one download.");
+    }
+
+
+    if (!recommended_loaded_) load_recommended();
+    if (!recommended_.empty() && ImGui::TreeNodeEx("Recommended", ImGuiTreeNodeFlags_DefaultOpen)) {
+        auto snap = telemetry_.snapshot();
+        uint64_t vram_mb = snap.vram_total_mb;
+        uint64_t ram_mb = snap.ram_total_mb;
+        if (ImGui::BeginTable("RecTbl", 8, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_ScrollY, ImVec2(0.0f, 230.0f))) {
+            ImGui::TableSetupColumn("Model", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+            ImGui::TableSetupColumn("Params", ImGuiTableColumnFlags_WidthFixed, 52.0f);
+            ImGui::TableSetupColumn("Quant", ImGuiTableColumnFlags_WidthFixed, 58.0f);
+            ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed, 72.0f);
+            ImGui::TableSetupColumn("Context", ImGuiTableColumnFlags_WidthFixed, 62.0f);
+            ImGui::TableSetupColumn("Licence", ImGuiTableColumnFlags_WidthFixed, 78.0f);
+            ImGui::TableSetupColumn("Fit", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+            ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 86.0f);
+            ImGui::TableHeadersRow();
+            for (size_t i = 0; i < recommended_.size(); ++i) {
+                const auto& r = recommended_[i];
+                ImGui::TableNextRow();
+                ImGui::PushID(static_cast<int>(7000 + i));
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(r.name.c_str());
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", r.good_for.c_str());
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(r.params.c_str());
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(r.quant.c_str());
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(format_bytes(r.size_bytes).c_str());
+                ImGui::TableNextColumn();
+                ImGui::Text("%uK", r.context / 1024);
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(r.license.c_str());
+                ImGui::TableNextColumn();
+                uint64_t need_mb = static_cast<uint64_t>(r.size_bytes / (1024.0 * 1024.0) * 1.15) + 512;
+                const char* fit = "RAM";
+                ImVec4 col(0.85f, 0.80f, 0.45f, 1.0f);
+                if (vram_mb > 0 && need_mb + 512 < vram_mb) { fit = "Fits GPU"; col = ImVec4(0.40f, 0.92f, 0.56f, 1.0f); }
+                else if (vram_mb > 0 && need_mb < vram_mb + ram_mb / 4) { fit = "GPU + RAM"; }
+                else if (need_mb > ram_mb) { fit = "Too big"; col = ImVec4(0.95f, 0.35f, 0.35f, 1.0f); }
+                ImGui::TextColored(col, "%s", fit);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Estimate ~%llu MiB with context. VRAM %llu MiB, RAM %llu MiB.",
+                    static_cast<unsigned long long>(need_mb), static_cast<unsigned long long>(vram_mb), static_cast<unsigned long long>(ram_mb));
+                ImGui::TableNextColumn();
+                fs::path dest = fs::path(workspace_root_) / "models" / (r.kind == "embeddings" ? "embeddings" : r.kind == "loras" ? "loras" : "base") / r.filename;
+                std::error_code ec;
+                if (fs::exists(dest, ec)) {
+                    ImGui::TextDisabled("Installed");
+                } else {
+                    ImGui::BeginDisabled(downloader_.busy());
+                    if (ImGui::SmallButton("Download")) {
+                        downloader_.start(r.url, r.kind, true);
+                    }
+                    ImGui::EndDisabled();
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        ImGui::TreePop();
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar();
+}
+
 void AppUI::render_models_subtab() {
     ImGui::BeginChild("ModelsSubtabScroll", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
 
     // --- CONTROLS BAR ---
     if (ImGui::Button("Refresh")) {
         rescan_models();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Download URL")) {
+        show_download_panel_ = !show_download_panel_;
     }
     ImGui::SameLine();
     if (engine_.is_model_loaded()) {
@@ -2353,14 +2585,30 @@ void AppUI::render_models_subtab() {
         ImGui::SliderInt("GPU Layers", &load_opts_.n_gpu_layers, 0, 99);
     }
 
-#if !SKYAI_HAS_CUDA
-    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.98f, 0.74f, 0.28f, 1.0f));
-    ImGui::TextUnformatted("CPU backend active — Auto uses System RAM.");
-    ImGui::PopStyleColor();
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("Install NVIDIA CUDA Toolkit and rebuild with scripts\\build_windows.ps1 -Cuda for GPU offload.");
+    {
+        auto devs = LlamaEngine::list_compute_devices();
+        if (devs.empty()) {
+            ImGui::TextDisabled("CPU only. Auto uses System RAM.");
+        } else if (devs.size() == 1) {
+            ImGui::TextDisabled("Device: %s (%s)", devs[0].description.c_str(), devs[0].backend.c_str());
+        } else {
+            if (device_names_.empty()) {
+                device_names_.push_back("Auto");
+                for (const auto& d : devs) device_names_.push_back(d.name + " - " + d.description);
+                device_names_.push_back("CPU");
+            }
+            std::vector<const char*> items;
+            for (const auto& n : device_names_) items.push_back(n.c_str());
+            ImGui::SetNextItemWidth(std::clamp(avail_w * 0.36f, 220.0f, 360.0f));
+            if (ImGui::Combo("Device", &device_idx_, items.data(), static_cast<int>(items.size()))) {
+                if (device_idx_ <= 0) load_opts_.device_name.clear();
+                else if (device_idx_ == static_cast<int>(devs.size()) + 1) load_opts_.device_name = "cpu";
+                else load_opts_.device_name = devs[static_cast<size_t>(device_idx_ - 1)].name;
+            }
+        }
     }
-#endif
+
+    render_download_panel();
 
     // --- MULTI-MODEL RESIDENT POOL SECTION ---
     ImGui::Spacing();
@@ -2599,36 +2847,41 @@ void AppUI::render_models_subtab() {
         ImGui::EndTable();
     }
 
-    ImGui::EndChild();
-}
-
-void AppUI::render_flows_subtab() {
-    ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f), "Flows");
-    ImGui::TextDisabled("Node graph editor (coming soon).");
     ImGui::Spacing();
-
-    fs::path flows_dir = fs::path(workspace_root_) / "flows";
-    ImGui::TextDisabled("Folder: %s", flows_dir.string().c_str());
-    std::error_code ec;
-    int count = 0;
-    if (fs::exists(flows_dir, ec)) {
-        for (const auto& e : fs::directory_iterator(flows_dir, ec)) {
-            if (e.is_regular_file(ec)) {
-                ImGui::BulletText("%s", e.path().filename().string().c_str());
-                count++;
+    ImGui::Separator();
+    ImGui::Spacing();
+    ImGui::Text("Embeddings");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\\models\\embeddings", workspace_root_.c_str());
+    if (embedding_models_.empty()) {
+        ImGui::TextDisabled("None in models\\embeddings.");
+    } else if (ImGui::BeginTable("EmbedTbl", 4,
+                                 ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                                 ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("File",   ImGuiTableColumnFlags_WidthStretch, 2.5f);
+        ImGui::TableSetupColumn("Size",   ImGuiTableColumnFlags_WidthFixed,   90.0f);
+        ImGui::TableSetupColumn("Arch",   ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("Safety", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < embedding_models_.size(); ++i) {
+            const auto& e = embedding_models_[i];
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(e.filename.c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(format_bytes(e.size_bytes).c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(e.inspection.valid_gguf ? (e.inspection.architecture.empty() ? "?" : e.inspection.architecture.c_str()) : "Invalid");
+            ImGui::TableNextColumn();
+            if (e.inspection.valid_gguf && !e.inspection.has_trailing_data) {
+                ImGui::TextColored(ImVec4(0.35f, 0.90f, 0.50f, 1.0f), "CLEAN");
+            } else {
+                ImGui::TextColored(ImVec4(0.9f, 0.3f, 0.3f, 1.0f), "CHECK");
             }
         }
+        ImGui::EndTable();
     }
-    if (count == 0) ImGui::TextDisabled("No saved flows yet.");
-}
 
-void AppUI::render_training_subtab() {
-    ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, 1.0f), "Training");
-    ImGui::TextDisabled("Local QLoRA training studio (coming soon).");
-    ImGui::Spacing();
-
-    fs::path ds_dir = fs::path(workspace_root_) / "training" / "datasets";
-    ImGui::TextDisabled("Datasets: %s", ds_dir.string().c_str());
+    ImGui::EndChild();
 }
 
 void AppUI::render_template_inspector_modal() {

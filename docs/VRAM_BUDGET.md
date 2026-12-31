@@ -1,6 +1,6 @@
 # SkyAI VRAM Budget
 
-Status: design, Phase 1. All figures below are **planning estimates** unless marked as measured file sizes. Phase 2 measures real usage on SP-MAIN with `nvidia-smi` and the in-app telemetry, and the tables get updated with measured numbers.
+Status: planning notes. All figures below are **planning estimates** unless marked as measured file sizes. Sections 11 and 12 describe the implemented spillover and resident pool. The tables have not been updated with measured numbers.
 
 ## 1. Hardware facts
 

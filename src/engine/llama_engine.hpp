@@ -52,6 +52,18 @@ struct LoadOptions {
     bool        flash_attn    = true;
     KvCacheType kv_cache_type = KvCacheType::Q8_0;
     int         n_threads     = 0; // 0 = auto
+    std::string device_name;       // empty = Auto (best GPU/accelerator), "cpu" = CPU only, else ggml device name
+};
+
+// Compute devices exposed by the compiled ggml backends (Vulkan, CUDA, OpenVINO, Hexagon, ...).
+struct ComputeDeviceInfo {
+    std::string name;         // ggml device name, e.g. "Vulkan0"
+    std::string description;  // e.g. "NVIDIA GeForce RTX 2060 SUPER"
+    std::string backend;      // e.g. "Vulkan"
+    std::string type;         // "GPU", "iGPU", "ACCEL", "CPU"
+    uint64_t    free_bytes  = 0;
+    uint64_t    total_bytes = 0;
+    bool        integrated  = false;
 };
 
 struct LoadedModelSummary {
@@ -70,6 +82,7 @@ struct GenerateOptions {
     float    min_p       = 0.05f;
     int      max_tokens  = 512;
     uint32_t seed        = 0; // 0 = random
+    std::string grammar;      // optional GBNF grammar (root symbol "root")
 };
 
 struct EngineEvent {
@@ -125,6 +138,10 @@ public:
     std::string                     active_model_name() const;
     std::string                     active_lora_name() const;
     PlacementInfo                   active_placement() const;
+
+    // Non-CPU devices (GPUs, iGPUs, NPUs) available in this build.
+    static std::vector<ComputeDeviceInfo> list_compute_devices();
+    static std::string                    backend_summary();
     double                          last_lora_swap_ms() const { return last_lora_swap_ms_.load(); }
 
     // Headless self-test for --self-test

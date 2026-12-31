@@ -1,8 +1,6 @@
 # SkyAI Roadmap
 
-Status: Phase 1 in progress (documentation and scaffold).
-
-Each phase ends only when its exit criteria are met. No application code or model downloads happen until the documentation is reviewed and approved.
+Status: v0.8.0. The phases below are the original plan. See **v0.8.0 status** at the end for what is implemented.
 
 ## Phase 1: Documentation and scaffold
 
@@ -98,3 +96,9 @@ Each phase ends only when its exit criteria are met. No application code or mode
 - Multiple adapters combined per node (role + style).
 - Linux packaging.
 - Separate hub helper executable so the main binary has no network imports.
+
+
+## v0.8.0 status
+
+- Phase 3: the flow editor and runner are implemented for Input, Router, Model/bot, Guardrail and Output nodes, with Chat use and an example flow. RAG and tool nodes are not implemented.
+- Phase 5: the dataset editor, environment setup, weights download, QLoRA/FP16 training, live loss/progress/VRAM and GGUF LoRA export are implemented. Evaluation is not implemented.

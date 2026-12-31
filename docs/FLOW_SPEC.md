@@ -1,6 +1,6 @@
 # SkyAI Flow Specification
 
-Status: design, Phase 1. The schema may change slightly during Phase 3; `schema_version` exists so old flows can be migrated.
+Status: original flow design, plus the implemented editor and runner in sections 9 and 10 (v0.8.0). `schema_version` exists so old flows can be migrated.
 
 ## 1. Overview
 
@@ -287,3 +287,28 @@ Guardrails never execute content and never call the network.
 ## 8. Observability
 
 Studio shows, per run: route chosen, nodes executed, adapter swaps, prefix cache hits, tokens in/out, time to first token, tokens/sec, and VRAM at each step. Daily Driver shows only the specialist label unless expanded.
+
+
+## 9. Implemented in v0.8.0
+
+Studio > Flows is a native node editor (custom ImGui canvas, no extra library).
+
+- Nodes: **Input**, **Router**, **Model** (type `specialist`, a model or a bot, optional LoRA and scale, system prompt, temperature, token cap), **Guardrail** (strip `<think>` blocks, optional max chars), **Output**.
+- Not implemented: RAG nodes and tool nodes. They are rejected as unsupported rather than shown as placeholders. No tool runs inside a flow, so the tool permission and approval rules are not bypassed.
+- Edit: Add node, drag to move, click an output pin then an input pin to connect (a pin keeps one link), Delete key or Delete node, Unlink, middle-drag to pan. The inspector edits the selected node. Save writes `flows/<name>.json` (schema_version 1, same layout as section 4). Load picks any JSON in `flows/`.
+- Run: type an input, press Run. Each node shows idle, running, done, error or skipped, with its output. Stop cancels the current generation.
+- Chat: the Flow dropdown above the message box sends the message through the chosen flow and puts the result in the chat as the assistant reply. Stop cancels it.
+- Safety: validation rejects cycles, duplicate ids, missing Input/Output, bad pins and more than one link per pin. A missing model or LoRA stops the run with an error on that node. Node executions are capped by `limits.max_node_executions` (default 16). An unconnected route falls back to the fallback route.
+- Router: GBNF `router_v1`, temperature 0, seed 42, thinking disabled. For routes `general` and `code` the prompt includes two short examples, because Qwen3-0.6B otherwise tends to pick whichever route is listed first.
+- Models are loaded into the shared resident pool on demand (context 4096) and switched per node.
+- Headless check: `SkyAI.exe --test-flow flows/router_example.json "your input"` prints per-node status, the route and the result.
+- Example: `flows/router_example.json` (Input -> Router on Qwen3-0.6B -> Code or General on Qwen3-1.7B -> Output).
+
+## 10. Router routes (follow-up)
+
+- The hardcoded few-shot for routes named `general` and `code` is removed. Routing no longer depends on route names.
+- Each route can have an optional description (`params.route_descriptions`, object of route name to text) and optional examples (`params.route_examples`, array of `{"text": ..., "route": ...}`). Both are editable in the router inspector. Routes may also be written as objects `{"name", "description", "examples"}`.
+- The router prompt lists each route with its description, asks for a classification, and replays the examples as prior turns. The Qwen3 no-think prefill and the `router_v1` grammar stay in place.
+- The chosen route is read by parsing the JSON reply, so one route name that is a prefix of another is not confused.
+- `flows/router_example.json` includes descriptions and two examples.
+- Headless Stop check: `SkyAI.exe --test-flow-stop <flow.json> "<input>" <ms>` calls Stop after the given delay.

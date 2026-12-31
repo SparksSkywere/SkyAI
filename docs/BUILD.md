@@ -1,160 +1,114 @@
 # SkyAI Build
 
-Status: design, Phase 1. No build files or scripts exist yet. Scripts listed here are **planned** for Phase 2.
+Status: v0.8.0. The build scripts exist and are used for every build. Windows with the Vulkan backend is tested on SP-MAIN. The Linux build has not been tested.
 
 ## 1. Build system
 
-- **CMake** (3.25+ recommended) with **Ninja**.
-- One top-level `CMakeLists.txt` (Phase 2) producing `SkyAI` (`SkyAI.exe` on Windows).
-- Output copied or written to `bin/`.
-- Build type: `Release` for normal use, `RelWithDebInfo` for profiling.
-- C++20 throughout.
+- **CMake** (3.24+) with **Ninja** (the copy bundled with Visual Studio is used on Windows when Ninja is not on PATH).
+- One top-level `CMakeLists.txt` builds `SkyAI` (`SkyAI.exe` on Windows), C++20.
+- The build script copies the result to `bin/` and runs `--self-test`.
+- Dependencies are fetched by CMake `FetchContent` at pinned revisions on the first configure, so the first build needs internet access. Later builds reuse `build/_deps`. Building never downloads models.
 
-### CUDA
+### Pinned dependencies
 
-- `CMAKE_CUDA_ARCHITECTURES=75` for the RTX 2060 SUPER (Turing SM 7.5).
-- llama.cpp options (names to confirm against the pinned commit): `GGML_CUDA=ON`, `GGML_NATIVE=ON` for CPU tuning on the build machine.
-- Build only the library targets SkyAI needs (`llama`, `ggml`). Do **not** build `llama-server`, the web UI, or other tools, except `llama-quantize` if useful for local quantisation.
-
-### Render backends
-
-| Platform | Window | Renderer | ImGui backends |
-| --- | --- | --- | --- |
-| Windows 11 | SDL3 | DirectX 11 | `imgui_impl_sdl3` + `imgui_impl_dx11` |
-| Linux | SDL3 | Vulkan | `imgui_impl_sdl3` + `imgui_impl_vulkan` |
-
-Linux GPU compute: CUDA if the NVIDIA toolkit is installed; otherwise Vulkan compute backend of ggml as an alternative, or CPU fallback.
-
-## 2. Dependencies and pinning
-
-Pin every dependency to an exact tag or commit and record it here in Phase 2. Fetch at configure time (CMake `FetchContent` with a fixed `GIT_TAG` commit) or vendor into `third_party/`. Prefer vendoring for reproducible offline builds.
-
-| Dependency | Purpose | Licence | Pinned revision |
-| --- | --- | --- | --- |
-| llama.cpp (`libllama`, `libggml`) | Inference, LoRA, grammars, KV quant | MIT | TBD in Phase 2 |
-| SDL3 | Window, input, drag-and-drop | zlib | TBD in Phase 2 |
-| Dear ImGui (docking branch) | UI | MIT | TBD in Phase 2 |
-| imgui-node-editor | Flow Canvas | MIT | TBD in Phase 2 |
-| nlohmann/json | JSON for flows, settings, registry | MIT | TBD in Phase 2 |
-
-Pinning rules:
-
-- Use commit hashes, not moving branches.
-- Record the date and reason for any bump.
-- After bumping llama.cpp, re-run model load tests and the security checks in [PRIVACY_AND_SECURITY.md](PRIVACY_AND_SECURITY.md).
-
-## 3. Windows 11 Pro (SP-MAIN)
-
-### Required toolchain
-
-| Tool | Notes |
-| --- | --- |
-| Visual Studio 2022 Build Tools (or full VS) | "Desktop development with C++" workload, MSVC v143 toolset, Windows 11 SDK |
-| CMake | 3.25+ |
-| Ninja | Bundled with VS or installed separately |
-| CUDA Toolkit | Version that supports SM 7.5 and the installed NVIDIA driver; includes `nvcc` |
-| NVIDIA driver | Recent driver compatible with the CUDA Toolkit version |
-| Git | For fetching pinned dependencies (or vendor them) |
-
-### Configure and build (planned)
-
-Run from a **x64 Native Tools Command Prompt for VS 2022** or after importing the VS environment, in `S:\_AI\SkyAI`:
-
-```bat
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75 -DGGML_CUDA=ON -DSKYAI_RENDER_BACKEND=dx11
-cmake --build build --config Release
-```
-
-Output: `bin\SkyAI.exe` plus required runtime DLLs (CUDA runtime DLLs if not statically linked, SDL3 DLL if dynamically linked). Prefer static linking of SkyAI's own libraries where licences allow, to keep deployment simple.
-
-## 4. Linux
-
-### Required toolchain
-
-| Tool | Notes |
-| --- | --- |
-| GCC 12+ or Clang 15+ | C++20 support |
-| CMake, Ninja | Build |
-| CUDA Toolkit | For NVIDIA GPUs |
-| Vulkan SDK / loader + headers | Vulkan renderer (`libvulkan-dev`, `vulkan-validationlayers` optional) |
-| SDL3 build dependencies | As per SDL3 docs for X11/Wayland |
-
-### Configure and build (planned)
-
-```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75 -DGGML_CUDA=ON -DSKYAI_RENDER_BACKEND=vulkan
-cmake --build build
-```
-
-Output: `bin/skyai`.
-
-## 5. Planned scripts
-
-These will be written in Phase 2 onwards. `scripts/` is empty for now.
-
-| Script | Purpose |
-| --- | --- |
-| `scripts/build_windows.ps1` | Check toolchain, configure with CMake + Ninja + CUDA SM 7.5, build Release, copy outputs to `bin/`, print summary |
-| `scripts/build_linux.sh` | Same for Linux |
-| `scripts/setup_training_env.ps1` | Create `training/.venv` and install pinned training packages (Phase 5) |
-| `scripts/setup_training_env.sh` | Same for Linux (Phase 5) |
-| `scripts/check_toolchain.ps1` / `.sh` | Optional: report installed tool versions for the checklist below |
-
-Script rules:
-
-- Work relative to the SkyAI root; never write to `D:\`.
-- Fail loudly with a clear message if a tool is missing.
-- No downloads unless explicitly requested by a flag.
-
-## 6. Pre-Phase-2 toolchain verification checklist (SP-MAIN)
-
-Run these in PowerShell on SP-MAIN and record the results before starting Phase 2:
-
-- [ ] `S:\_AI\SkyAI` exists and is writable; free space on `S:` is sufficient for models and builds.
-- [ ] `cmake --version` (3.25+).
-- [ ] `ninja --version`.
-- [ ] MSVC: `cl` available from the x64 Native Tools prompt, `cl` version 19.3x+.
-- [ ] Windows SDK installed.
-- [ ] `nvcc --version` (CUDA Toolkit present, supports SM 7.5).
-- [ ] `nvidia-smi` shows RTX 2060 SUPER, 8192 MiB, driver version.
-- [ ] `git --version`.
-- [ ] Python version for the later training venv (`py -0p` or `python --version`), 3.11/3.12 preferred.
-- [ ] Visual C++ redistributable availability for running built binaries.
-
-If anything is missing, install it before Phase 2 rather than working around it.
-
-## 7. Build verification (Phase 2 exit)
-
-- Clean configure and build on Windows with no warnings treated as errors left unresolved (warnings reviewed).
-- `SkyAI.exe` starts, shows the UI, and reports GPU name and VRAM.
-- No network connections from the running app (see privacy checks).
-- Linux build succeeds with the Vulkan backend.
-
-## Phase 2 verified build record (SP-MAIN, 2026-12-28)
-
-### Pinned dependencies built in `CMakeLists.txt`
-
-| Dependency | Repository | Pinned Ref / Commit | Notes |
+| Dependency | Repository | Pinned ref / commit | Notes |
 | --- | --- | --- | --- |
 | `llama.cpp` | `https://github.com/ggml-org/llama.cpp.git` | `2da0b02475e852c933bc6613ca86b9a2161440ee` | Static `libllama` + `libggml` only (`LLAMA_BUILD_SERVER=OFF`, `LLAMA_CURL=OFF`, `LLAMA_OPENSSL=OFF`) |
 | `SDL3` | `https://github.com/libsdl-org/SDL.git` | `release-3.4.22` (`4efb4a0d95e8187a77f2574d197e6843e483c5bf`) | Static window/input backend |
 | `Dear ImGui` | `https://github.com/ocornut/imgui.git` | `b8287e786bd5003f5c9f6e41949a2bf9f66ed819` (`docking`) | SDL3 + DirectX 11 (Windows) / Vulkan (Linux) |
 | `nlohmann/json` | `https://github.com/nlohmann/json.git` | `v3.12.0` (`65ee68451d8eb2b5f3a30b410476ab83deb289b`) | Header-only JSON |
 
-### SP-MAIN toolchain check (2026-12-28)
+The flow editor is a custom Dear ImGui canvas, so no node-editor library is needed.
+
+On MSVC, `cmake/llama-vulkan-msvc.patch` is applied automatically to the fetched llama.cpp to fix a Vulkan shader compile error.
+
+After bumping llama.cpp, re-run the model load tests and the security checks in [PRIVACY_AND_SECURITY.md](PRIVACY_AND_SECURITY.md).
+
+## 2. Compute backends
+
+| Backend | CMake option | Default | Status |
+| --- | --- | --- | --- |
+| Vulkan (NVIDIA, AMD, Intel GPUs) | `SKYAI_VULKAN` | On | Tested on Windows with the RTX 2060 SUPER. AMD and Intel GPUs not tested |
+| CUDA (NVIDIA) | `SKYAI_CUDA` = `AUTO` / `ON` / `OFF` | `AUTO` (on only if `nvcc` is found) | CUDA rebuild not tested; the CUDA Toolkit is not installed on SP-MAIN |
+| CPU | always built | | Works |
+| OpenVINO (Intel NPU) | `SKYAI_OPENVINO` | Off | Experimental, not built or tested |
+| Hexagon (Qualcomm NPU) | `SKYAI_HEXAGON` | Off | Experimental, not built or tested |
+
+CUDA targets `CMAKE_CUDA_ARCHITECTURES=75` (Turing SM 7.5).
+
+## 3. Windows
+
+### Requirements
+
+| Tool | Notes |
+| --- | --- |
+| Visual Studio 2022 (or Build Tools) | "Desktop development with C++" workload, MSVC x64 tools, Windows SDK |
+| CMake | 3.24+ |
+| Ninja | Optional; the VS bundled Ninja is found automatically |
+| Git | For fetching pinned dependencies |
+| Vulkan SDK | Needed for the default GPU build. On SP-MAIN it is in `S:\_AI\VulkanSDK` |
+| NVIDIA CUDA Toolkit | Optional, only for `-Cuda` |
+
+### Build script
+
+`scripts/build_windows.ps1` finds Visual Studio, imports the MSVC x64 environment, configures a Release build in `build/`, builds, copies `SkyAI.exe` (and any runtime DLLs) to `bin/`, and runs `bin\SkyAI.exe --self-test`.
+
+```powershell
+cd S:\_AI\SkyAI
+powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1
+```
+
+| Switch | Effect |
+| --- | --- |
+| (none) | Vulkan GPU backend |
+| `-NoVulkan` | No Vulkan backend; CPU only unless CUDA is enabled |
+| `-Cuda` | Enable CUDA (fails if `nvcc` is not found) |
+| `-CpuOnly` | Disable CUDA auto-detection |
+| `-OpenVINO` | Experimental Intel NPU backend |
+| `-Hexagon` | Experimental Qualcomm Hexagon backend |
+| `-Clean` | Delete `build/` first |
+| `-Jobs N` | Parallel build jobs |
+
+The script uses `VULKAN_SDK`, or `S:\_AI\VulkanSDK` if that variable is unset and the SDK is there. If no Vulkan SDK is found, the Vulkan backend cannot be configured; install the SDK or pass `-NoVulkan`.
+
+CUDA build (not tested):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build_windows.ps1 -Cuda -Clean
+```
+
+## 4. Linux (untested)
+
+`scripts/build_linux.sh` configures with Ninja, builds, copies the binary to `bin/skyai` and runs `--self-test`. `SKYAI_VULKAN` defaults to on in `CMakeLists.txt`, so the Linux build uses Vulkan for both the GPU backend and the UI renderer. The script has no `--no-vulkan` switch.
+
+Requirements: CMake 3.24+, Ninja, GCC 12+ or Clang 15+, Git, Vulkan development files (`libvulkan-dev`, headers and loader, plus `glslc` from the shader toolchain), and the SDL3 build dependencies for X11/Wayland.
+
+```bash
+cd SkyAI
+chmod +x scripts/build_linux.sh
+./scripts/build_linux.sh
+```
+
+`--cuda` requires CUDA, `--cpu-only` disables CUDA, `--clean` rebuilds from scratch. Neither flag turns Vulkan off.
+
+The Linux build, including its Vulkan window, has not been tested.
+
+## 5. Training environment
+
+There is no separate setup script. **Studio > Training > Set up env** runs `training/sidecar/setup_env.py` on request and creates `training/.venv`. See [TRAINING.md](TRAINING.md).
+
+## 6. SP-MAIN toolchain record (2026-12-28)
 
 - **Git:** `2.56.1.windows.2`
 - **CMake:** `4.4.4`
 - **MSVC:** Visual Studio 2022 Community `17.14.42` (MSVC `19.38.33145.0`, C++ x64 tools + bundled Ninja)
 - **NVIDIA GPU / Driver:** GeForce RTX 2060 SUPER, `8192 MiB`, driver `621.47`
-- **CUDA Toolkit (`nvcc`):** Not yet installed (built with CPU backend; auto-enables CUDA SM 7.5 once installed)
-- **Python:** `3.15.3`
-- **Free space on `S:`:** `2214.7 GB`
+- **CUDA Toolkit (`nvcc`):** not installed. GPU acceleration uses Vulkan instead.
+- **Vulkan SDK:** installed in `S:\_AI\VulkanSDK` (v0.7.0 onwards)
+- **Python:** `3.15.3` (too new for PyTorch; training setup uses Python 3.11 to 3.14)
 
-### Enabling RTX 2060 SUPER CUDA SM 7.5 acceleration
+## 7. Build checks
 
-Once you install the NVIDIA CUDA Toolkit (e.g. `winget install Nvidia.CUDA` or from NVIDIA's CUDA Toolkit installer), open a new terminal and rebuild:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File S:\_AI\SkyAI\scripts\build_windows.ps1 -Cuda -Clean
-```
+- Configure and build succeed, and `--self-test` passes.
+- `SkyAI.exe` starts and shows the UI.
+- `dumpbin /dependents bin\SkyAI.exe` shows no networking DLLs (`vulkan-1.dll` is the GPU loader, not a network library).

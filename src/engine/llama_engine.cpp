@@ -1,6 +1,7 @@
 #include "engine/llama_engine.hpp"
 
 #include "llama.h"
+#include "ggml-backend.h"
 
 #include <algorithm>
 #include <chrono>
@@ -75,14 +76,80 @@ void batch_add(llama_batch& batch, llama_token id, llama_pos pos, bool logits) {
     batch.n_tokens++;
 }
 
-const char* active_backend_label() {
-#if SKYAI_HAS_CUDA
-    return "CUDA (SM 7.5)";
-#else
-    return "CPU";
-#endif
+const char* dev_type_label(enum ggml_backend_dev_type t) {
+    switch (t) {
+        case GGML_BACKEND_DEVICE_TYPE_GPU:   return "GPU";
+        case GGML_BACKEND_DEVICE_TYPE_IGPU:  return "iGPU";
+        case GGML_BACKEND_DEVICE_TYPE_ACCEL: return "ACCEL";
+        case GGML_BACKEND_DEVICE_TYPE_CPU:   return "CPU";
+        default: return "OTHER";
+    }
 }
 } // namespace
+
+std::vector<ComputeDeviceInfo> LlamaEngine::list_compute_devices() {
+    std::vector<ComputeDeviceInfo> out;
+    const size_t n = ggml_backend_dev_count();
+    for (size_t i = 0; i < n; ++i) {
+        ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        if (!d) continue;
+        auto t = ggml_backend_dev_type(d);
+        if (t == GGML_BACKEND_DEVICE_TYPE_CPU || t == GGML_BACKEND_DEVICE_TYPE_META) continue;
+        ComputeDeviceInfo info;
+        info.name        = ggml_backend_dev_name(d) ? ggml_backend_dev_name(d) : "";
+        info.description = ggml_backend_dev_description(d) ? ggml_backend_dev_description(d) : info.name;
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(d);
+        info.backend     = (reg && ggml_backend_reg_name(reg)) ? ggml_backend_reg_name(reg) : "";
+        info.type        = dev_type_label(t);
+        info.integrated  = (t == GGML_BACKEND_DEVICE_TYPE_IGPU);
+        size_t f = 0, tot = 0;
+        ggml_backend_dev_memory(d, &f, &tot);
+        info.free_bytes  = f;
+        info.total_bytes = tot;
+        out.push_back(std::move(info));
+    }
+    return out;
+}
+
+std::string LlamaEngine::backend_summary() {
+    auto devs = list_compute_devices();
+    if (devs.empty()) return "CPU";
+    std::string s;
+    for (const auto& d : devs) {
+        if (!s.empty()) s += ", ";
+        s += d.backend + ":" + d.name;
+    }
+    return s;
+}
+
+// Pick the offload device: explicit name, or Auto = discrete GPU with most memory, then iGPU, then accelerator.
+static ggml_backend_dev_t pick_offload_device(const std::string& wanted) {
+    if (wanted == "cpu" || wanted == "CPU") return nullptr;
+    ggml_backend_dev_t best = nullptr;
+    int best_score = -1;
+    size_t best_mem = 0;
+    const size_t n = ggml_backend_dev_count();
+    for (size_t i = 0; i < n; ++i) {
+        ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        if (!d) continue;
+        auto t = ggml_backend_dev_type(d);
+        if (t == GGML_BACKEND_DEVICE_TYPE_CPU || t == GGML_BACKEND_DEVICE_TYPE_META) continue;
+        if (!wanted.empty()) {
+            const char* nm = ggml_backend_dev_name(d);
+            if (nm && wanted == nm) return d;
+            continue;
+        }
+        int score = (t == GGML_BACKEND_DEVICE_TYPE_GPU) ? 3 : (t == GGML_BACKEND_DEVICE_TYPE_IGPU) ? 2 : 1;
+        size_t f = 0, tot = 0;
+        ggml_backend_dev_memory(d, &f, &tot);
+        if (score > best_score || (score == best_score && tot > best_mem)) {
+            best = d;
+            best_score = score;
+            best_mem = tot;
+        }
+    }
+    return best;
+}
 
 LlamaEngine::LlamaEngine(Telemetry& telemetry) : telemetry_(telemetry) {
     llama_backend_init();
@@ -270,7 +337,7 @@ void LlamaEngine::sync_telemetry(double tok_s) {
         m = active_key_snap_;
         l = active_lora_snap_;
     }
-    telemetry_.set_inference_stats(tok_s, m, l, active_backend_label());
+    telemetry_.set_inference_stats(tok_s, m, l, backend_summary());
 }
 
 void LlamaEngine::free_slot(LoadedModelSlot& slot) {
@@ -411,8 +478,17 @@ void LlamaEngine::do_load_model(const std::string& path, const LoadOptions& opts
 
     const uint64_t model_size_mb   = (file_bytes + (1024ULL * 1024ULL) - 1ULL) / (1024ULL * 1024ULL);
     const uint64_t estimated_kv_mb = estimate_kv_cache_mb(model_size_mb, opts.n_ctx, opts.kv_cache_type);
-    const bool gpu_backend_ready   = llama_supports_gpu_offload();
-    const bool gpu_detected        = snap.nvml_available && snap.vram_total_mb > 0;
+    // Device memory comes from ggml itself, so Vulkan / CUDA / SYCL / OpenVINO devices all work
+    // (NVML only sees NVIDIA cards and is kept for telemetry display only).
+    ggml_backend_dev_t offload_dev = pick_offload_device(opts.device_name);
+    const bool gpu_backend_ready   = llama_supports_gpu_offload() && offload_dev != nullptr;
+    size_t dev_free_b = 0, dev_total_b = 0;
+    if (offload_dev) ggml_backend_dev_memory(offload_dev, &dev_free_b, &dev_total_b);
+    const bool dev_integrated = offload_dev && ggml_backend_dev_type(offload_dev) == GGML_BACKEND_DEVICE_TYPE_IGPU;
+    const bool gpu_detected   = offload_dev != nullptr && dev_total_b > 0;
+    const std::string dev_label = offload_dev
+        ? (std::string(ggml_backend_dev_name(offload_dev)) + " " + ggml_backend_dev_description(offload_dev))
+        : std::string("CPU");
 
     PlacementInfo placement;
     placement.model_size_mb        = model_size_mb;
@@ -432,7 +508,8 @@ void LlamaEngine::do_load_model(const std::string& path, const LoadOptions& opts
         placement.fell_back_to_ram = true;
         placement.reason           = !gpu_backend_ready
             ? "Active libllama build has no GPU offload backend (CPU build); loaded cleanly into normal System RAM."
-            : "No compatible GPU detected; loaded cleanly into normal System RAM.";
+            : (opts.device_name == "cpu" ? "CPU device selected; loaded into normal System RAM."
+                                         : "No compatible GPU/accelerator device found; loaded cleanly into normal System RAM.");
     } else if (opts.memory_mode == MemoryMode::GpuPreferred) {
         chosen_gpu_layers = std::max(0, opts.n_gpu_layers);
         if (chosen_gpu_layers == 0) {
@@ -447,10 +524,11 @@ void LlamaEngine::do_load_model(const std::string& path, const LoadOptions& opts
     } else {
         // MemoryMode::AutoSpillover — respects VRAM already used by other resident models
         constexpr uint64_t kVramReserveMb = 1024;
-        const uint64_t free_vram_mb = (snap.vram_total_mb > snap.vram_used_mb)
-            ? (snap.vram_total_mb - snap.vram_used_mb) : 0;
-        const uint64_t usable_vram_mb = (free_vram_mb > kVramReserveMb)
-            ? (free_vram_mb - kVramReserveMb) : 0;
+        const uint64_t free_vram_mb = dev_free_b / (1024ULL * 1024ULL);
+        // Integrated GPUs share system RAM, so keep a smaller reserve there.
+        const uint64_t reserve_mb = dev_integrated ? 512 : kVramReserveMb;
+        const uint64_t usable_vram_mb = (free_vram_mb > reserve_mb)
+            ? (free_vram_mb - reserve_mb) : 0;
         const uint64_t model_vram_mb = static_cast<uint64_t>(std::ceil(static_cast<double>(model_size_mb) * 1.10)) + 128;
         const uint64_t total_needed_mb = model_vram_mb + estimated_kv_mb;
 
@@ -501,6 +579,8 @@ void LlamaEngine::do_load_model(const std::string& path, const LoadOptions& opts
     auto try_load = [&](int ngl) -> bool {
         llama_model_params mparams = llama_model_default_params();
         mparams.n_gpu_layers = ngl;
+        ggml_backend_dev_t dev_list[2] = { offload_dev, nullptr };
+        if (offload_dev && ngl != 0) mparams.devices = dev_list;
 
         new_model = llama_model_load_from_file(path.c_str(), mparams);
         if (!new_model) return false;
@@ -552,6 +632,10 @@ void LlamaEngine::do_load_model(const std::string& path, const LoadOptions& opts
         placement.applied_gpu_layers > 0 && placement.applied_gpu_layers < actual_layers) {
         placement.placement_label = "Hybrid VRAM + RAM (" + std::to_string(placement.applied_gpu_layers) + "/" +
                                     std::to_string(actual_layers) + " layers)";
+    }
+
+    if (placement.applied_gpu_layers > 0 && offload_dev) {
+        placement.reason += " [device: " + dev_label + "]";
     }
 
     auto t1 = std::chrono::steady_clock::now();
@@ -690,6 +774,18 @@ void LlamaEngine::do_generate(const std::string& prompt, const GenerateOptions& 
 
     auto sparams = llama_sampler_chain_default_params();
     llama_sampler* smpl = llama_sampler_chain_init(sparams);
+    if (!opts.grammar.empty()) {
+        llama_sampler* g = llama_sampler_init_grammar(vocab, opts.grammar.c_str(), "root");
+        if (!g) {
+            llama_sampler_free(smpl);
+            llama_batch_free(batch);
+            generating_.store(false);
+            push_event({EngineEvent::Type::Error, "Invalid GBNF grammar.", 0.0});
+            push_event({EngineEvent::Type::GenerationDone, "", 0.0});
+            return;
+        }
+        llama_sampler_chain_add(smpl, g);
+    }
     llama_sampler_chain_add(smpl, llama_sampler_init_min_p(opts.min_p, 1));
     llama_sampler_chain_add(smpl, llama_sampler_init_top_p(opts.top_p, 1));
     llama_sampler_chain_add(smpl, llama_sampler_init_temp(opts.temperature));
@@ -749,7 +845,7 @@ bool LlamaEngine::run_self_test(std::string& report) {
     (void)mp;
     (void)cp;
     llama_backend_free();
-    report = std::string("libllama multi-model pool initialized cleanly (backend: ") + active_backend_label() +
+    report = std::string("libllama multi-model pool initialized cleanly (backend: ") + backend_summary() +
              ", server: OFF, curl/OpenSSL: OFF, FlashAttn + Q8_0/Q4_0 KV + per-model LoRA cache linked)";
     return true;
 }
